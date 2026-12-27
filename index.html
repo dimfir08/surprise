@@ -1,0 +1,649 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>Сюрприз</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    background: #050505;
+    color: #f0e6e8;
+    font-family: Consolas, "JetBrains Mono", "Courier New", monospace;
+    overflow: hidden;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    cursor: grab;
+  }
+  canvas:active { cursor: grabbing; }
+
+  #overlay {
+    position: fixed;
+    inset: 0;
+    background: radial-gradient(circle at center, #1a060b 0%, #050505 72%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 22px;
+    z-index: 10;
+    transition: opacity 0.9s ease, visibility 0.9s ease;
+  }
+  #overlay.hidden {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+  .intro-title {
+    font-size: clamp(18px, 4.5vw, 28px);
+    letter-spacing: 0.08em;
+    color: #f7c5cf;
+    text-align: center;
+    padding: 0 20px;
+  }
+  #openBtn {
+    background: linear-gradient(135deg, #d11a3b 0%, #7d091f 100%);
+    color: #fff2f4;
+    border: 1px solid #ff6b86;
+    border-radius: 999px;
+    padding: 15px 38px;
+    font-size: 16px;
+    font-family: inherit;
+    letter-spacing: 0.06em;
+    cursor: pointer;
+    box-shadow: 0 0 32px rgba(225, 26, 48, 0.45);
+    transition: transform 0.2s ease, box-shadow 0.2s ease;
+  }
+  #openBtn:hover {
+    transform: scale(1.05);
+    box-shadow: 0 0 44px rgba(255, 70, 105, 0.65);
+  }
+  #openBtn:active { transform: scale(0.97); }
+
+  #hud {
+    position: fixed;
+    left: 20px;
+    bottom: 20px;
+    font-size: 12px;
+    line-height: 1.5;
+    color: rgba(215, 200, 205, 0.72);
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 1s ease 0.4s;
+  }
+  #hud.visible { opacity: 1; }
+  #hud .accent { color: #ff7c97; font-size: 13px; }
+</style>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+
+  <div id="overlay">
+    <div class="intro-title">Тут щось цікаве для тебе</div>
+    <button id="openBtn">Відкрити</button>
+  </div>
+
+  <div id="hud">
+    <div class="accent"></div>
+    <div>потягни, щоб покрутити, коліщатком можна приблизити чи віддалити</div>
+  </div>
+
+<script>
+(() => {
+  const canvas = document.getElementById("scene");
+  const ctx = canvas.getContext("2d", { alpha: false });
+  const overlay = document.getElementById("overlay");
+  const openBtn = document.getElementById("openBtn");
+  const hud = document.getElementById("hud");
+
+  const TAU = Math.PI * 2;
+  const GOLDEN = Math.PI * (3 - Math.sqrt(5));
+  const ROSE_COUNT = 51;
+  const LEAF_COUNT = 30;
+
+  const M_ROSE = 0, M_LEAF = 1, M_PAPER = 2, M_RIBBON = 3, M_WING = 4;
+  const TOKENS = [
+    ["(;)", "rose()", "rose(){}"],
+    [";,", "leaf;", "leaf()"],
+    [":;", "wrap=", "paper[]="],
+    ["=-", "bow()", "ribbon[]"],
+    ["\\/", "fly()", "pink{}"],
+  ];
+
+  let seed = 42;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+  const smoothstep = (lo, hi, x) => {
+    x = clamp((x - lo) / (hi - lo), 0, 1);
+    return x * x * (3 - 2 * x);
+  };
+  const mix = (a, b, t) => [
+    a[0] + (b[0] - a[0]) * t,
+    a[1] + (b[1] - a[1]) * t,
+    a[2] + (b[2] - a[2]) * t,
+  ];
+  const norm = (x, y, z) => {
+    const l = Math.hypot(x, y, z) || 1e-9;
+    return [x / l, y / l, z / l];
+  };
+  const cross = (a, b) => [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+
+  // Висококонтрастна палітра, щоб кожна пелюстка і бутон чітко читалися
+  const ROSE_LIGHT   = [255, 58, 86];
+  const ROSE_DARK    = [34, 2, 8];
+  const RUBY_LIGHT   = [210, 26, 56];
+  const RUBY_DARK    = [22, 1, 6];
+  const LEAF_LIGHT   = [84, 144, 62];
+  const LEAF_DARK    = [10, 28, 14];
+  const PAPER_LIGHT  = [88, 78, 92];
+  const PAPER_DARK   = [22, 18, 26];
+  const RIBBON_LIGHT = [242, 58, 76];
+  const RIBBON_DARK  = [112, 14, 28];
+  const PINK_LIGHT   = [255, 212, 234];
+  const PINK_MID     = [255, 96, 172];
+  const PINK_EDGE    = [126, 20, 72];
+
+  const DOME_CENTER = [0, -0.35, 0];
+  const KEY_LIGHT = norm(-0.5, 0.68, 0.54);
+  const RIM_LIGHT = norm(0.8, 0.35, 0.1);
+
+  const tmpX = [], tmpY = [], tmpZ = [];
+  const tmpNX = [], tmpNY = [], tmpNZ = [];
+  const tmpR = [], tmpG = [], tmpB = [];
+  const tmpM = [];
+
+  function addPt(x, y, z, nx, ny, nz, c, m) {
+    tmpX.push(x); tmpY.push(y); tmpZ.push(z);
+    tmpNX.push(nx); tmpNY.push(ny); tmpNZ.push(nz);
+    tmpR.push(c[0]); tmpG.push(c[1]); tmpB.push(c[2]);
+    tmpM.push(m);
+  }
+
+  function flowerFrame(axis, spin) {
+    const ref = Math.abs(axis[1]) > 0.9 ? [0, 0, 1] : [0, 1, 0];
+    const side = norm(...cross(ref, axis));
+    const other = cross(side, axis);
+    const c = Math.cos(spin), s = Math.sin(spin);
+    return [
+      [c * side[0] + s * other[0], c * side[1] + s * other[1], c * side[2] + s * other[2]],
+      axis,
+      [c * other[0] - s * side[0], c * other[1] - s * side[1], c * other[2] - s * side[2]],
+    ];
+  }
+
+  function buildRose(axis, isRuby, spin) {
+    const frame = flowerFrame(axis, spin);
+    const light = isRuby ? RUBY_LIGHT : ROSE_LIGHT;
+    const dark = isRuby ? RUBY_DARK : ROSE_DARK;
+    // Виносимо трохи вище, щоб між бутонами було видно темну глибину
+    const origin = [
+      DOME_CENTER[0] + axis[0] * 1.66,
+      DOME_CENTER[1] + axis[1] * 1.66,
+      DOME_CENTER[2] + axis[2] * 1.66,
+    ];
+    const size = 0.33;
+    const petals = 14;
+
+    for (let k = 0; k < petals; k++) {
+      const q = k / (petals - 1);
+      const reach = size * (0.90 + 0.30 * q);
+      const span = 1.40 - 0.50 * q;
+      const ns = 6;
+      const nu = Math.max(6, Math.round(7 + q * 5));
+      const lean = (4 + 66 * Math.pow(q, 1.15)) * (Math.PI / 180);
+
+      for (let i = 0; i < ns; i++) {
+        const s = 0.22 + (0.78 * i) / (ns - 1);
+        const curl = 0.65 * q * smoothstep(0.58, 1, s);
+        for (let j = 0; j < nu; j++) {
+          const u = -1 + (2 * j) / (nu - 1);
+          const edge = 1 - 0.22 * Math.pow(Math.abs(u), 2.5);
+          const radius = 0.02 + 0.07 * q + reach * s * edge * Math.sin(lean) * 0.85 + 0.09 * curl + 0.02 * u * (1 - 0.4 * q);
+          const height = reach * s * edge * Math.cos(lean) * (1 - 0.14 * q) - 0.07 * curl + 0.05 * (1 - q);
+          const angle = GOLDEN * k + u * span;
+
+          const lx = radius * Math.cos(angle);
+          const ly = height;
+          const lz = radius * Math.sin(angle);
+
+          const x = origin[0] + lx * frame[0][0] + ly * frame[1][0] + lz * frame[2][0];
+          const y = origin[1] + lx * frame[0][1] + ly * frame[1][1] + lz * frame[2][1];
+          const z = origin[2] + lx * frame[0][2] + ly * frame[1][2] + lz * frame[2][2];
+
+          // Справжня орієнтація нормалі пелюстки (нахил від серцевини + загин)
+          const lnx = Math.cos(angle) * Math.sin(lean * 0.8 + 0.35 * s);
+          const lny = Math.cos(lean * 0.8 + 0.35 * s);
+          const lnz = Math.sin(angle) * Math.sin(lean * 0.8 + 0.35 * s);
+          const n = norm(
+            lnx * frame[0][0] + lny * frame[1][0] + lnz * frame[2][0],
+            lnx * frame[0][1] + lny * frame[1][1] + lnz * frame[2][1],
+            lnx * frame[0][2] + lny * frame[1][2] + lnz * frame[2][2]
+          );
+
+          // Чіткий контраст: темна основа всередині + яскравий відблиск на краю кожної пелюстки
+          const rimHighlight = smoothstep(0.68, 1.0, s);
+          const innerDark = smoothstep(0.22, 0.58, s);
+          const sideCrease = 1 - 0.25 * Math.pow(Math.abs(u), 2.0);
+          const tone = clamp((0.15 + 0.85 * rimHighlight) * innerDark * sideCrease * (0.78 + 0.22 * q), 0, 1);
+
+          const col = mix(dark, light, tone);
+          // Темний ободок навколо кожної окремої троянди для відділення від сусідніх
+          const outerAO = 1 - 0.52 * smoothstep(0.66, 1.15, radius / size);
+          addPt(x, y, z, n[0], n[1], n[2], [col[0] * outerAO, col[1] * outerAO, col[2] * outerAO], M_ROSE);
+        }
+      }
+    }
+  }
+
+  function buildBouquet() {
+    const minY = Math.cos(96 * Math.PI / 180);
+    for (let i = 0; i < ROSE_COUNT; i++) {
+      const t = (i + 0.5) / ROSE_COUNT;
+      const y = 1 - t * (1 - minY);
+      const ring = Math.sqrt(Math.max(0, 1 - y * y));
+      const theta = GOLDEN * i;
+      const axis = norm(
+        ring * Math.sin(theta) + (rand() - 0.5) * 0.03,
+        y,
+        ring * Math.cos(theta) + (rand() - 0.5) * 0.03
+      );
+      buildRose(axis, rand() < 0.30, rand() * TAU);
+    }
+
+    // Темна підкладка купола для глибини між трояндами
+    for (let i = 0; i < 1800; i++) {
+      const t = (i + 0.5) / 1800;
+      const y = 1 - t * 1.44;
+      const ring = Math.sqrt(Math.max(0, 1 - y * y));
+      const theta = GOLDEN * i;
+      const d = [ring * Math.sin(theta), y, ring * Math.cos(theta)];
+      const tone = clamp(0.22 + 0.22 * Math.sin(9 * theta + 12 * Math.acos(clamp(y, -1, 1))), 0, 1);
+      const c = mix(LEAF_DARK, LEAF_LIGHT, tone).map(v => v * 0.55);
+      addPt(DOME_CENTER[0] + d[0] * 1.54, DOME_CENTER[1] + d[1] * 1.54, DOME_CENTER[2] + d[2] * 1.54, d[0], d[1], d[2], c, M_LEAF);
+    }
+
+    for (let k = 0; k < LEAF_COUNT; k++) {
+      const az = (TAU * (k + (rand() - 0.5) * 0.35)) / LEAF_COUNT;
+      const polar = (64 + rand() * 26) * Math.PI / 180;
+      const axis = [Math.sin(polar) * Math.sin(az), Math.cos(polar), Math.sin(polar) * Math.cos(az)];
+      const side = norm(...cross(axis, [0, 1, 0]));
+      const back = cross(side, axis);
+      const len = 0.95 + rand() * 0.3;
+      const wid = 0.14 + rand() * 0.06;
+
+      for (let i = 0; i < 11; i++) {
+        const s = i / 10;
+        const w = wid * Math.pow(Math.sin(Math.PI * Math.pow(s, 0.8)), 0.8);
+        for (let j = 0; j < 5; j++) {
+          const v = -1 + (2 * j) / 4;
+          const x = DOME_CENTER[0] + axis[0] * (1.42 + len * s) + side[0] * w * v + back[0] * (0.22 * s * s + 0.04 * Math.abs(v));
+          const y = DOME_CENTER[1] + axis[1] * (1.42 + len * s) + side[1] * w * v + back[1] * (0.22 * s * s + 0.04 * Math.abs(v));
+          const z = DOME_CENTER[2] + axis[2] * (1.42 + len * s) + side[2] * w * v + back[2] * (0.22 * s * s + 0.04 * Math.abs(v));
+          const tone = clamp(0.35 + 0.45 * s - 0.25 * Math.exp(-Math.pow(v / 0.25, 2)), 0, 1);
+          addPt(x, y, z, back[0], back[1], back[2], mix(LEAF_DARK, LEAF_LIGHT, tone), M_LEAF);
+        }
+      }
+    }
+
+    const stops = [0, 0.10, 0.16, 0.50, 0.78, 1.0, 1.2];
+    const radii = [0.95, 0.42, 0.36, 1.34, 2.16, 2.76, 3.18];
+    const heights = [-5.0, -4.3, -4.0, -2.0, -0.75, 0.05, 0.55];
+    const interp = (q, xs, ys) => {
+      if (q <= xs[0]) return ys[0];
+      if (q >= xs[xs.length - 1]) return ys[ys.length - 1];
+      for (let i = 0; i < xs.length - 1; i++) {
+        if (q >= xs[i] && q <= xs[i + 1]) {
+          const t = (q - xs[i]) / (xs[i + 1] - xs[i]);
+          return ys[i] + (ys[i + 1] - ys[i]) * t;
+        }
+      }
+      return ys[ys.length - 1];
+    };
+
+    [[5, 0.2, 0.0], [6, 0.75, 0.09]].forEach(([corners, turn, gap], layer) => {
+      const nA = 148, nS = 64;
+      for (let ia = 0; ia < nA; ia++) {
+        const a = (TAU * ia) / nA;
+        const wedge = Math.abs(((a / TAU * corners + turn) % 1) * 2 - 1);
+        const fold = Math.sin(a * corners * 3 + 1.4 * layer) + 0.5 * Math.sin(a * corners * 5 + 2);
+        for (let is = 0; is < nS; is++) {
+          const s = is / (nS - 1);
+          const q = s * (0.84 + (0.25 - 0.05 * layer) * Math.pow(wedge, 1.2));
+          let r = interp(q, stops, radii) + gap * smoothstep(0.2, 0.8, q);
+          r *= 1 + 0.04 * fold * smoothstep(0.02, 0.35, q) * (1 - 0.45 * q);
+          const y = interp(q, stops, heights) - 0.1 * layer * smoothstep(0.3, 0.9, q);
+          const x = r * Math.sin(a);
+          const z = r * Math.cos(a);
+          const n = norm(Math.sin(a), -0.35, Math.cos(a));
+          const tone = clamp(0.6 + 0.12 * fold + 0.22 * smoothstep(0.35, 1, s) - 0.4 * Math.exp(-Math.pow((q - 0.14) / 0.06, 2)), 0, 1);
+          let col = mix(PAPER_DARK, PAPER_LIGHT, tone);
+          const rimEdge = 0.78 * smoothstep(0.965, 0.99, s);
+          col = mix(col, [205, 185, 195], rimEdge);
+          addPt(x, y, z, n[0], n[1], n[2], col, M_PAPER);
+        }
+      }
+    });
+
+    for (let ia = 0; ia < 80; ia++) {
+      const a = (TAU * ia) / 80;
+      for (let ih = 0; ih < 9; ih++) {
+        const h = -1 + (2 * ih) / 8;
+        const r = 0.45 + 0.03 * Math.cos(h * 2.5);
+        const col = mix(RIBBON_DARK, RIBBON_LIGHT, clamp(0.75 + 0.2 * Math.sin(h * 8), 0, 1));
+        addPt(r * Math.sin(a), -4.12 + 0.16 * h, r * Math.cos(a), Math.sin(a), 0, Math.cos(a), col, M_RIBBON);
+      }
+    }
+    const bez = (p, t) => {
+      const u = 1 - t;
+      return [
+        u*u*u*p[0][0] + 3*t*u*u*p[1][0] + 3*t*t*u*p[2][0] + t*t*t*p[3][0],
+        u*u*u*p[0][1] + 3*t*u*u*p[1][1] + 3*t*t*u*p[2][1] + t*t*t*p[3][1],
+        u*u*u*p[0][2] + 3*t*u*u*p[1][2] + 3*t*t*u*p[2][2] + t*t*t*p[3][2],
+      ];
+    };
+    const front = [0, -4.1, 0.52];
+    [-1, 1].forEach(sign => {
+      const loop = [[0,0,0], [sign*0.85, 0.80, 0.16], [sign*1.45, -0.25, 0.20], [0,0,0.10]];
+      const tail = [[0,0,0.05], [sign*0.20, -0.35, 0.22], [sign*0.28, -0.75, 0.20], [sign*0.62, -1.22, 0.30]];
+      [[loop, 0.17], [tail, 0.13]].forEach(([path, wid]) => {
+        for (let i = 0; i < 48; i++) {
+          const t = i / 47;
+          const c = bez(path, t);
+          for (let j = 0; j < 7; j++) {
+            const v = -1 + (2 * j) / 6;
+            const col = mix(RIBBON_DARK, RIBBON_LIGHT, clamp(0.55 + 0.45 * Math.abs(v), 0, 1));
+            addPt(front[0] + c[0] + v * wid * 0.45, front[1] + c[1] + v * wid * 0.55, front[2] + c[2] + v * 0.04, 0, 0.2, 1, col, M_RIBBON);
+          }
+        }
+      });
+    });
+  }
+
+  buildBouquet();
+
+  const N = tmpX.length;
+  const order = new Int32Array(N);
+  for (let i = 0; i < N; i++) order[i] = i;
+  for (let i = N - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    const t = order[i]; order[i] = order[j]; order[j] = t;
+  }
+
+  const px = new Float32Array(N), py = new Float32Array(N), pz = new Float32Array(N);
+  const pnx = new Float32Array(N), pny = new Float32Array(N), pnz = new Float32Array(N);
+  const pr = new Float32Array(N), pg = new Float32Array(N), pb = new Float32Array(N);
+  const pm = new Uint8Array(N);
+  for (let i = 0; i < N; i++) {
+    const k = order[i];
+    px[i] = tmpX[k]; py[i] = tmpY[k]; pz[i] = tmpZ[k];
+    pnx[i] = tmpNX[k]; pny[i] = tmpNY[k]; pnz[i] = tmpNZ[k];
+    pr[i] = tmpR[k]; pg[i] = tmpG[k]; pb[i] = tmpB[k];
+    pm[i] = tmpM[k];
+  }
+
+  const wingTemplate = [];
+  for (let gx = 0.03; gx <= 1.05; gx += 0.055) {
+    for (let gz = -0.95; gz <= 0.95; gz += 0.055) {
+      const r = Math.hypot(gx, gz);
+      const a = Math.atan2(gz, gx) * 180 / Math.PI;
+      const fore = a >= -12 && a <= 72 ? 1.02 * Math.sin(((a + 12) / 84) * Math.PI) : 0;
+      const hind = a >= -84 && a <= 6 ? 0.78 * Math.sin(((a + 84) / 90) * Math.PI) : 0;
+      const limit = Math.max(fore, hind);
+      if (r < limit) {
+        const q = r / limit;
+        let col = mix(PINK_LIGHT, PINK_MID, smoothstep(0.1, 0.65, q));
+        col = mix(col, PINK_EDGE, smoothstep(0.78, 0.92, q));
+        wingTemplate.push({ x: gx, z: gz, r: col[0] * 1.15, g: col[1] * 1.15, b: col[2] * 1.15 });
+      }
+    }
+  }
+
+  const butterflies = [
+    { angle: 0.4,  radius: 2.35, y: 2.25, span: 0.60, speed: 0.42, phase: 0.0 },
+    { angle: 1.7,  radius: 2.75, y: 1.75, span: 0.50, speed: 0.36, phase: 1.5 },
+    { angle: 2.9,  radius: 2.15, y: 2.55, span: 0.54, speed: 0.49, phase: 3.1 },
+    { angle: 4.1,  radius: 2.85, y: 1.25, span: 0.46, speed: 0.39, phase: 4.4 },
+    { angle: 5.2,  radius: 2.45, y: 2.05, span: 0.52, speed: 0.46, phase: 2.2 },
+  ];
+
+  let width = 0, height = 0, dpr = 1;
+  let cellW = 4, cellH = 5, cols = 0, rows = 0;
+  let yaw = 1.25, tilt = 0.48, zoom = 1.15;
+  let velYaw = 0.004, velTilt = 0;
+  let dragging = false, lastX = 0, lastY = 0;
+  let started = false, reveal = 0, time = 0;
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    width = window.innerWidth;
+    height = window.innerHeight;
+    canvas.width = Math.floor(width * dpr);
+    canvas.height = Math.floor(height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // Ще дрібніший шрифт для кращої деталізації бутонів
+    const fontSize = width < 600 ? 4.5 : 5.5;
+    ctx.font = `bold ${fontSize}px Consolas, "JetBrains Mono", "Courier New", monospace`;
+    ctx.textBaseline = "top";
+    cellW = Math.max(3, Math.ceil(ctx.measureText("0").width));
+    cellH = Math.max(4, Math.round(fontSize * 0.90));
+    cols = Math.ceil(width / cellW);
+    rows = Math.ceil(height / cellH);
+  }
+  window.addEventListener("resize", resize);
+  resize();
+
+  canvas.addEventListener("pointerdown", e => {
+    if (!started) return;
+    canvas.setPointerCapture(e.pointerId);
+    dragging = true;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    velYaw = 0; velTilt = 0;
+  });
+  canvas.addEventListener("pointermove", e => {
+    if (!dragging) return;
+    const dx = e.clientX - lastX;
+    const dy = e.clientY - lastY;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    yaw += dx * 0.009;
+    tilt = clamp(tilt + dy * 0.006, -0.35, 1.15);
+    velYaw = dx * 0.003;
+    velTilt = dy * 0.002;
+  });
+  const stopDrag = () => { dragging = false; };
+  canvas.addEventListener("pointerup", stopDrag);
+  canvas.addEventListener("pointercancel", stopDrag);
+
+  canvas.addEventListener("wheel", e => {
+    e.preventDefault();
+    zoom = clamp(zoom - e.deltaY * 0.001, 0.65, 2.4);
+  }, { passive: false });
+
+  openBtn.addEventListener("click", () => {
+    started = true;
+    overlay.classList.add("hidden");
+    hud.classList.add("visible");
+  });
+
+  let depthBuf = new Float32Array(0);
+  let rBuf = new Float32Array(0);
+  let gBuf = new Float32Array(0);
+  let bBuf = new Float32Array(0);
+  let mBuf = new Uint8Array(0);
+
+  function render() {
+    ctx.fillStyle = "#050505";
+    ctx.fillRect(0, 0, width, height);
+
+    if (started) {
+      reveal = Math.min(1, reveal + 0.016);
+      if (!dragging) {
+        yaw += velYaw;
+        tilt = clamp(tilt + velTilt, -0.35, 1.15);
+        velYaw += (0.004 - velYaw) * 0.03;
+        velTilt *= 0.92;
+      }
+      time += 0.03;
+    }
+
+    const total = cols * rows;
+    if (depthBuf.length !== total) {
+      depthBuf = new Float32Array(total);
+      rBuf = new Float32Array(total);
+      gBuf = new Float32Array(total);
+      bBuf = new Float32Array(total);
+      mBuf = new Uint8Array(total);
+    }
+    depthBuf.fill(999);
+    mBuf.fill(255);
+
+    const cy = Math.cos(yaw), sy = Math.sin(yaw);
+    const cx = Math.cos(tilt), sx = Math.sin(tilt);
+    const camDist = 15.8;
+    const scaleBase = Math.min(width, height * 0.64) * (camDist / 6.7) * zoom;
+    const halfW = width * 0.5;
+    const halfH = height * 0.53;
+    const centerY = -0.92;
+
+    const limit = started ? Math.floor(N * Math.pow(reveal, 0.72)) : 0;
+    for (let i = 0; i < limit; i++) {
+      const x = px[i], y = py[i], z = pz[i];
+      const rx = x * cy + z * sy;
+      const rz0 = -x * sy + z * cy;
+      const ry = y * cx - rz0 * sx;
+      const rz = y * sx + rz0 * cx;
+
+      const d = camDist - rz;
+      if (d < 1) continue;
+      const sc = scaleBase / d;
+      const col = ((halfW + sc * rx) / cellW) | 0;
+      const row = ((halfH - sc * (ry - centerY)) / cellH) | 0;
+      if (col < 0 || col >= cols || row < 0 || row >= rows) continue;
+      const cell = row * cols + col;
+      if (d < depthBuf[cell]) {
+        depthBuf[cell] = d;
+        const nx = pnx[i] * cy + pnz[i] * sy;
+        const nz0 = -pnx[i] * sy + pnz[i] * cy;
+        const ny = pny[i] * cx - nz0 * sx;
+        const nz = pny[i] * sx + nz0 * cx;
+        const sign = nz < 0 ? -1 : 1;
+        const snx = nx * sign, sny = ny * sign, snz = nz * sign;
+        const key = snx * KEY_LIGHT[0] + sny * KEY_LIGHT[1] + snz * KEY_LIGHT[2];
+        const diffuse = Math.max(0, (key + 0.30) / 1.30);
+        const rim = Math.max(0, snx * RIM_LIGHT[0] + sny * RIM_LIGHT[1] + snz * RIM_LIGHT[2]) * Math.pow(1 - Math.abs(snz), 2);
+        const light = (0.38 + 0.85 * diffuse + 0.32 * rim) * 1.15;
+
+        rBuf[cell] = pr[i] * light;
+        gBuf[cell] = pg[i] * light;
+        bBuf[cell] = pb[i] * light;
+        mBuf[cell] = pm[i];
+      }
+    }
+
+    if (reveal > 0.2) {
+      for (const b of butterflies) {
+        const ang = b.angle + time * b.speed;
+        const bx = Math.cos(ang) * b.radius;
+        const bz = Math.sin(ang) * b.radius;
+        const by = b.y + Math.sin(time * 2.2 + b.phase) * 0.25;
+        const flap = Math.sin(time * 8.5 + b.phase * 2) * 0.85;
+        const fc = Math.cos(flap), fs = Math.sin(flap);
+        const heading = -ang + Math.PI / 2;
+        const hc = Math.cos(heading), hs = Math.sin(heading);
+
+        for (const side of [-1, 1]) {
+          for (let j = 0; j < wingTemplate.length; j++) {
+            const w = wingTemplate[j];
+            const lx = side * w.x * fc * b.span;
+            const ly = w.x * fs * b.span;
+            const lz = w.z * b.span;
+
+            const wx = bx + lx * hc + lz * hs;
+            const wz = bz - lx * hs + lz * hc;
+            const wy = by + ly;
+
+            const rx = wx * cy + wz * sy;
+            const rz0 = -wx * sy + wz * cy;
+            const ry = wy * cx - rz0 * sx;
+            const rz = wy * sx + rz0 * cx;
+
+            const d = camDist - rz;
+            if (d < 1) continue;
+            const sc = scaleBase / d;
+            const col = ((halfW + sc * rx) / cellW) | 0;
+            const row = ((halfH - sc * (ry - centerY)) / cellH) | 0;
+            if (col < 0 || col >= cols || row < 0 || row >= rows) continue;
+            const cell = row * cols + col;
+            if (d < depthBuf[cell]) {
+              depthBuf[cell] = d;
+              rBuf[cell] = w.r;
+              gBuf[cell] = w.g;
+              bBuf[cell] = w.b;
+              mBuf[cell] = M_WING;
+            }
+          }
+        }
+      }
+    }
+
+    for (let row = 1; row < rows - 1; row++) {
+      const base = row * cols;
+      for (let col = 1; col < cols - 1; col++) {
+        const idx = base + col;
+        if (mBuf[idx] !== 255) continue;
+        const l = idx - 1, r = idx + 1;
+        if (mBuf[l] !== 255 && mBuf[r] !== 255 && Math.abs(depthBuf[l] - depthBuf[r]) < 0.45) {
+          depthBuf[idx] = 0.5 * (depthBuf[l] + depthBuf[r]);
+          rBuf[idx] = 0.5 * (rBuf[l] + rBuf[r]);
+          gBuf[idx] = 0.5 * (gBuf[l] + gBuf[r]);
+          bBuf[idx] = 0.5 * (bBuf[l] + bBuf[r]);
+          mBuf[idx] = mBuf[l];
+        }
+      }
+    }
+
+    for (let row = 0; row < rows; row++) {
+      const yPos = row * cellH;
+      const base = row * cols;
+      for (let col = 0; col < cols; col++) {
+        const idx = base + col;
+        const m = mBuf[idx];
+        if (m === 255) continue;
+        const r = Math.min(255, rBuf[idx] | 0);
+        const g = Math.min(255, gBuf[idx] | 0);
+        const b = Math.min(255, bBuf[idx] | 0);
+        const lum = 0.3 * r + 0.59 * g + 0.11 * b;
+        const tier = lum > 118 ? 2 : (lum > 52 ? 1 : 0);
+        const token = TOKENS[m][tier];
+        const ch = token[(col + 5 * row) % token.length];
+
+        ctx.fillStyle = `rgb(${r},${g},${b})`;
+        ctx.fillText(ch, col * cellW, yPos);
+      }
+    }
+
+    requestAnimationFrame(render);
+  }
+
+  requestAnimationFrame(render);
+})();
+</script>
+</body>
+</html>
